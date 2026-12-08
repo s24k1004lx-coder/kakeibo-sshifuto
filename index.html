@@ -1652,6 +1652,44 @@ header {
 .amount-display-btn.mode-income:focus, .amount-display-btn.mode-income.calc-active-input { border-color: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
 .amount-display-btn.mode-expense:focus, .amount-display-btn.mode-expense.calc-active-input { border-color: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
 
+/* --- 支出の通貨選択（円のままなら見た目も操作も従来どおり） --- */
+.amount-currency-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.amount-currency-row .amount-display-btn {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.amount-currency-select {
+  flex: 0 0 auto;
+  width: 76px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  text-align-last: center;
+  color: var(--muted);
+  border-radius: 14px;
+}
+.amount-currency-select.is-foreign {
+  color: var(--ink);
+  border-color: var(--brand);
+}
+.fx-note {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.fx-note[hidden] { display: none; }
+.fx-note strong { color: var(--ink); font-weight: 800; }
+.fx-note.is-error { color: var(--danger); }
+
 /* --- テンプレート管理カード（設定タブ） --- */
 .template-manage-card {
   display: flex;
@@ -2620,7 +2658,25 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(1.1
         </div>
         <div class="form-group">
           <label>金額 (タップして入力・計算式も可)</label>
-          <input type="text" id="expense-amount" class="amount-display-btn mode-expense calc-input" placeholder="¥0" readonly required>
+          <div class="amount-currency-row">
+            <select id="expense-currency" class="form-control amount-currency-select" aria-label="通貨">
+              <option value="JPY">¥ JPY</option>
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="CNY">CNY</option>
+              <option value="KRW">KRW</option>
+              <option value="AUD">AUD</option>
+              <option value="CAD">CAD</option>
+              <option value="CHF">CHF</option>
+              <option value="HKD">HKD</option>
+              <option value="SGD">SGD</option>
+              <option value="THB">THB</option>
+              <option value="TWD">TWD</option>
+            </select>
+            <input type="text" id="expense-amount" class="amount-display-btn mode-expense calc-input" placeholder="¥0" readonly required>
+          </div>
+          <div id="expense-fx-note" class="fx-note" role="status" aria-live="polite" hidden></div>
           <div class="input-error-text" style="font-size:9.5px; color:var(--danger); display:none; margin-top:2px;">⚠️ 計算式が不完全です</div>
         </div>
         <div class="save-bar-sticky" style="display:flex; gap:6px;">
@@ -3125,12 +3181,21 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(1.1
     return dt;
   }
 
+  // ============ 外貨の円換算 ============
+
+  // 外貨の金額を円に換算する（円未満は四捨五入）。レートや金額が不正なら null。
+  function convertToJpy(amount, rate) {
+    if (typeof amount !== "number" || !isFinite(amount) || amount < 0) return null;
+    if (typeof rate !== "number" || !isFinite(rate) || rate <= 0) return null;
+    return Math.round(amount * rate);
+  }
+
   // ============ 入力式の評価（電卓キーボード） ============
 
   // 「1200+300」「(500-120)*2」のような四則演算だけを評価する。
   // eval/Function を使わない小さな再帰下降パーサーで、先頭ゼロ（"0500"）も許容する。
-  // 不正な式・0除算などは null、結果は 0 以上の整数に丸める。
-  function evaluateMath(expr) {
+  // 不正な式・0除算などは null、結果は 0 以上に丸める（小数点以下 decimals 桁、既定は整数。外貨入力は 2）。
+  function evaluateMath(expr, decimals) {
     if (typeof expr === "number") return isNaN(expr) ? null : expr;
     if (!expr && expr !== 0) return 0;
     const str = String(expr).replace(/\s+/g, "");
@@ -3185,7 +3250,8 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(1.1
       const result = parseExpr();
       if (pos !== str.length) return null;
       if (typeof result !== "number" || !isFinite(result)) return null;
-      return Math.max(0, Math.round(result));
+      const unit = Math.pow(10, decimals || 0);
+      return Math.max(0, Math.round(result * unit) / unit);
     } catch (e) {
       return null;
     }
@@ -3574,6 +3640,7 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(1.1
     formatDiffAmount,
     escapeHtml,
     jsArg,
+    convertToJpy,
     csvField,
     toCsvLine,
     findJob,
@@ -5673,6 +5740,7 @@ window.applyExpenseShortcutData = (pinId, key) => {
   selectedExpenseShortcutKey = key;
   document.getElementById("expense-category").value = p.category || "食費";
   document.getElementById("expense-memo").value = p.memo || "";
+  setExpenseCurrency("JPY"); // テンプレートの金額は円
   document.getElementById("expense-amount").value = p.amount || 0;
   renderFormShortcuts();
 };
@@ -5717,6 +5785,7 @@ function openEntryModal(dateStr, defaultType = "shift") {
 
   document.getElementById("expense-memo").value = "";
   document.getElementById("expense-amount").value = "";
+  setExpenseCurrency("JPY");
   document.getElementById("income-memo").value = "";
   document.getElementById("income-amount").value = "";
 
@@ -5774,7 +5843,14 @@ window.openEditModalById = (type, id) => {
     document.getElementById("expense-date").value = e.date;
     document.getElementById("expense-category").value = e.category || "食費";
     document.getElementById("expense-memo").value = e.memo || "";
-    document.getElementById("expense-amount").value = e.amount;
+    // 外貨で登録した支出は、元の通貨と金額を復元する（amount は円換算後の値）
+    if (e.origCurrency && e.origCurrency !== "JPY" && e.origAmount != null) {
+      setExpenseCurrency(e.origCurrency);
+      document.getElementById("expense-amount").value = e.origAmount;
+    } else {
+      setExpenseCurrency("JPY");
+      document.getElementById("expense-amount").value = e.amount;
+    }
 
     document.getElementById("btn-new-shift-same-day").style.display = "none";
     switchEntryForm("expense");
@@ -5845,6 +5921,7 @@ function updateCalcDisplay() {
   } else {
     displayEl.textContent = "0";
   }
+  if (activeCalcInput && activeCalcInput.id === "expense-amount") updateExpenseFxNote();
 }
 
 function openCalcKeyboard(inputEl) {
@@ -5859,7 +5936,8 @@ function openCalcKeyboard(inputEl) {
 function commitAndCloseCalcKeyboard() {
   if (activeCalcInput) {
     const val = activeCalcInput.value;
-    const evaluated = evaluateMath(val);
+    // 外貨の支出だけ小数第2位まで残す（円は従来どおり整数）
+    const evaluated = evaluateMath(val, activeCalcInput.id === "expense-amount" ? expenseAmountDecimals() : 0);
     if (evaluated !== null) {
       activeCalcInput.value = evaluated;
       updateCalcDisplay();
@@ -5916,6 +5994,77 @@ function handleCalcKeyPress(val) {
   }
 }
 
+// ===== 支出の外貨入力 =====
+// 通貨が JPY のときは何も表示せず、従来と同じ操作。外貨のときだけ換算プレビューを出す。
+
+const __fxPreviewCache = new Map(); // "USD|2026-12-08" → レート
+let __fxPreviewSeq = 0;
+
+function getExpenseCurrency() {
+  return document.getElementById("expense-currency").value || "JPY";
+}
+
+function expenseAmountDecimals() {
+  return getExpenseCurrency() === "JPY" ? 0 : 2;
+}
+
+function setExpenseCurrency(code) {
+  const sel = document.getElementById("expense-currency");
+  sel.value = code || "JPY";
+  if (sel.value !== (code || "JPY")) sel.value = "JPY"; // 一覧にない通貨は円扱い
+  updateExpenseFxNote();
+}
+
+// 日付時点のレートを取得（同じ通貨・日付はキャッシュ）。失敗時は null
+async function getExpenseFxRate(currency, dateStr) {
+  const key = `${currency}|${dateStr}`;
+  if (__fxPreviewCache.has(key)) return __fxPreviewCache.get(key);
+  const rate = await fetchFxRateToJpyOnDate(currency, dateStr);
+  if (rate !== null) __fxPreviewCache.set(key, rate);
+  return rate;
+}
+
+async function updateExpenseFxNote() {
+  const noteEl = document.getElementById("expense-fx-note");
+  const selEl = document.getElementById("expense-currency");
+  if (!noteEl || !selEl) return;
+  const currency = getExpenseCurrency();
+  selEl.classList.toggle("is-foreign", currency !== "JPY");
+  const amountEl = document.getElementById("expense-amount");
+  amountEl.placeholder = currency === "JPY" ? "¥0" : "0";
+  if (currency === "JPY") { noteEl.hidden = true; return; }
+
+  const seq = ++__fxPreviewSeq;
+  const dateStr = document.getElementById("expense-date").value || getLocalDateString(new Date());
+  const amount = evaluateMath(amountEl.value, 2);
+  noteEl.hidden = false;
+  noteEl.classList.remove("is-error");
+  noteEl.textContent = "レート取得中…";
+
+  const rate = await getExpenseFxRate(currency, dateStr);
+  if (seq !== __fxPreviewSeq) return; // 後から来た更新を優先
+  if (rate === null) {
+    noteEl.classList.add("is-error");
+    noteEl.textContent = "レートを取得できません。保存するときに手入力できます";
+    return;
+  }
+  const rateText = rate.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  const jpy = amount === null ? null : PayCaleCore.convertToJpy(amount, rate);
+  noteEl.innerHTML = jpy === null || !amountEl.value
+    ? `1 ${currency} = ${escapeHtml(rateText)}円（${escapeHtml(dateStr)}時点）`
+    : `<strong>≈ ¥${jpy.toLocaleString()}</strong>（1 ${currency} = ${escapeHtml(rateText)}円・${escapeHtml(dateStr)}時点）`;
+}
+
+// 保存時に使うレートを決める。取得できなければ手入力。null ならキャンセル
+async function resolveExpenseFxRate(currency, dateStr, fallback) {
+  const rate = await getExpenseFxRate(currency, dateStr);
+  if (rate !== null) return rate;
+  const manual = evaluateMath(prompt(`${dateStr} の為替レートを自動取得できませんでした。
+
+1 ${currency} が何円か手入力してください:`, fallback || ""), 4);
+  return manual && manual > 0 ? manual : null;
+}
+
 function renderDayItemsList(dateStr) {
   const container = document.getElementById("day-items-list");
   if (!container) return;
@@ -5950,7 +6099,7 @@ function renderDayItemsList(dateStr) {
           <div class="day-item-icon type-expense">💸</div>
           <div class="day-item-body">
             <div class="day-item-title">${escapeHtml(displayTitle)}</div>
-            <div class="day-item-sub">${escapeHtml(item.category)}</div>
+            <div class="day-item-sub">${escapeHtml(item.category)}${item.origCurrency && item.origCurrency !== "JPY" ? ` ・ ${escapeHtml(item.origCurrency)} ${Number(item.origAmount).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : ""}</div>
           </div>
           <div class="day-item-amount" style="color:var(--danger);">-¥${item.amount.toLocaleString()}</div>
           <button class="btn btn-danger btn-sm" onclick="event.stopPropagation(); deleteExpense(${jsArg(item.id)})">削除</button>
@@ -7639,6 +7788,10 @@ function bindEvents() {
     const amountInput = document.getElementById("expense-amount");
     const evalAmount = evaluateMath(amountInput.value);
 
+    if (getExpenseCurrency() !== "JPY") {
+      showToast("⚠️ テンプレートは円のみ保存できます", "danger");
+      return;
+    }
     if (evalAmount === null) {
       showInputError(amountInput);
       return;
@@ -7663,40 +7816,57 @@ function bindEvents() {
     }
   });
 
-  document.getElementById("expense-form").addEventListener("submit", e => {
+  document.getElementById("expense-currency").addEventListener("change", () => {
+    // 通貨を替えたら入力済みの金額を小数2桁で評価し直し、プレビューを更新
+    updateExpenseFxNote();
+  });
+  document.getElementById("expense-date").addEventListener("change", updateExpenseFxNote);
+
+  document.getElementById("expense-form").addEventListener("submit", async e => {
     e.preventDefault();
     clearFormErrors();
     const editId = document.getElementById("expense-id").value;
     const category = document.getElementById("expense-category").value;
     const memoInput = document.getElementById("expense-memo").value.trim();
     const amountInput = document.getElementById("expense-amount");
-    const evalAmount = evaluateMath(amountInput.value);
+    const currency = getExpenseCurrency();
+    const isForeign = currency !== "JPY";
+    const evalAmount = evaluateMath(amountInput.value, isForeign ? 2 : 0);
 
     if (evalAmount === null) {
       showInputError(amountInput);
       return;
     }
 
-    const payload = {
-      date: document.getElementById("expense-date").value,
-      category: category,
-      memo: memoInput,
-      amount: evalAmount
-    };
+    const date = document.getElementById("expense-date").value;
+    const payload = { date, category, memo: memoInput, amount: evalAmount };
 
+    if (isForeign) {
+      // 編集で通貨・金額・日付が変わっていなければ、登録時のレートをそのまま使う
+      const prev = editId ? DB.expenses.find(x => String(x.id) === String(editId)) : null;
+      const unchanged = prev && prev.origCurrency === currency && prev.origAmount === evalAmount && prev.date === date && prev.fxRate > 0;
+      const rate = unchanged ? prev.fxRate : await resolveExpenseFxRate(currency, date, prev && prev.fxRate);
+      if (rate === null) { showToast("⚠️ レートが未入力のため保存しませんでした", "danger"); return; }
+      const jpy = PayCaleCore.convertToJpy(evalAmount, rate);
+      if (jpy === null) { showInputError(amountInput); return; }
+      payload.amount = jpy;
+      payload.origCurrency = currency;
+      payload.origAmount = evalAmount;
+      payload.fxRate = rate;
+    }
+
+    pushUndoState();
     if (editId) {
-      pushUndoState();
-      const idx = DB.expenses.findIndex(e => String(e.id) === String(editId));
+      const idx = DB.expenses.findIndex(x => String(x.id) === String(editId));
       if (idx !== -1) DB.expenses[idx] = { id: Number(editId) || editId, ...payload };
     } else {
-      pushUndoState();
       DB.expenses.push({ id: Date.now(), ...payload });
     }
     saveDB(); closeEntryModal(); renderAll();
     if (editId) {
       showToast("💸 支出を更新しました");
     } else {
-      showRegisterPop({ icon: "💸", title: "支出を記録しました", sub: payload.date, amount: evalAmount, amountPrefix: "-" });
+      showRegisterPop({ icon: "💸", title: "支出を記録しました", sub: payload.date, amount: payload.amount, amountPrefix: "-" });
     }
   });
 
